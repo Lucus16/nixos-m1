@@ -4,7 +4,49 @@
   lib,
   ...
 }:
-{
+
+let
+  firmwareFromAsahiDir = path:
+    pkgs.stdenv.mkDerivation {
+      name = "asahi-peripheral-firmware";
+
+      nativeBuildInputs = [
+        config.hardware.asahi.pkgs.asahi-fwextract
+        pkgs.cpio
+      ];
+
+      buildCommand = ''
+        mkdir extracted
+        asahi-fwextract ${path} extracted
+        mkdir -p $out/lib/firmware
+        cat extracted/firmware.cpio | cpio -id --quiet --no-absolute-filenames
+        mv vendorfw/* $out/lib/firmware
+      '';
+    };
+
+  firmwareFromVendorfwDir = path:
+    pkgs.stdenv.mkDerivation {
+      name = "asahi-peripheral-firmware";
+
+      nativeBuildInputs = [
+        pkgs.cpio
+      ];
+
+      buildCommand = ''
+        mkdir -p $out/lib/firmware
+        cat ${path}/firmware.cpio | cpio -id --quiet --no-absolute-filenames
+        mv vendorfw/* $out/lib/firmware
+      '';
+    };
+
+  firmwareFromDir = path:
+    if builtins.pathExists (path + "/firmware.cpio") then
+      firmwareFromVendorfwDir path
+    else if builtins.pathExists (path + "/all_firmware.tar.gz") then
+      firmwareFromAsahiDir path
+    else null;
+
+in {
   config = lib.mkIf config.hardware.asahi.enable {
     assertions = lib.mkIf config.hardware.asahi.extractPeripheralFirmware [
       {
@@ -17,33 +59,9 @@
     ];
 
     hardware.firmware =
-      let
-        pkgs' = config.hardware.asahi.pkgs;
-      in
       lib.mkIf
-        (
-          (config.hardware.asahi.peripheralFirmwareDirectory != null)
-          && config.hardware.asahi.extractPeripheralFirmware
-        )
-        [
-          (pkgs.stdenv.mkDerivation {
-            name = "asahi-peripheral-firmware";
-
-            nativeBuildInputs = [
-              pkgs'.asahi-fwextract
-              pkgs.cpio
-            ];
-
-            buildCommand = ''
-              mkdir extracted
-              asahi-fwextract ${config.hardware.asahi.peripheralFirmwareDirectory} extracted
-
-              mkdir -p $out/lib/firmware
-              cat extracted/firmware.cpio | cpio -id --quiet --no-absolute-filenames
-              mv vendorfw/* $out/lib/firmware
-            '';
-          })
-        ];
+        config.hardware.asahi.extractPeripheralFirmware
+        [ (firmwareFromDir config.hardware.asahi.peripheralFirmwareDirectory) ];
   };
 
   options.hardware.asahi = {
@@ -59,10 +77,14 @@
     peripheralFirmwareDirectory = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
 
-      default = lib.findFirst (path: builtins.pathExists (path + "/all_firmware.tar.gz")) null [
-        # path when the system is operating normally
+      default = lib.findFirst (path: firmwareFromDir path != null) null [
+        # modern path when the system is operating normally
+        /boot/vendorfw
+        # legacy path when the system is operating normally
         /boot/asahi
-        # path when the system is mounted in the installer
+        # modern path when the system is mounted in the installer
+        /mnt/boot/vendorfw
+        # legacy path when the system is mounted in the installer
         /mnt/boot/asahi
       ];
 
@@ -73,9 +95,8 @@
         users and those interested in maximum purity will want to copy those
         files elsewhere and specify this manually.
 
-        Currently, this consists of the files `all-firmware.tar.gz` and
-        `kernelcache*`. The official Asahi Linux installer places these files
-        in the `asahi` directory of the EFI system partition when creating it.
+        Run the official Asahi Linux installer on your macOS partition for an
+        option to write the most up-to-date firmware files to /boot/vendorfw.
       '';
     };
   };
